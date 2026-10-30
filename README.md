@@ -2,7 +2,7 @@
 
 Extensión de Ham2K Halo para activar municipios españoles del Diploma DME de URE.
 
-La versión publicada actualmente es `0.1.1` y está disponible en el canal `unstable` del catálogo de extensiones.
+La versión publicada anteriormente es `0.1.1`. La versión `0.1.2` añade anuncios de actividad mediante DX Cluster.
 
 ## Contenido
 
@@ -23,4 +23,8 @@ node build.mjs
 npx -p @ham2k/extension-tools h2kext-pack build -o dme.h2kext
 ```
 
-Los límites municipales no forman parte de esta versión; la extensión conserva únicamente las funciones publicadas: búsqueda GPS, endosos, validación DME, intercambio y exportación ADIF.
+Los límites municipales no forman parte de esta versión; la extensión conserva las funciones publicadas: búsqueda GPS, endosos, validación DME, intercambio, exportación ADIF y anuncio por DX Cluster.
+
+## Anuncio por DX Cluster
+
+Cuando una actividad DME está activa, la fuente `DME` aparece en el botón de Spot de Halo. El anuncio incluye la referencia al principio del comentario, por ejemplo `DME 08003 ALLELLA`. Halo solicita el permiso de publicación en DX Cluster durante la instalación o actualización de la extensión.
