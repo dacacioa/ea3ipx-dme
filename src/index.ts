@@ -1,4 +1,4 @@
-import { activityExportHook, activityScorer, contestScorer, defineExtension, referenceActivity } from "@ham2k/extension-sdk"
+import { activityExportHook, activityScorer, contestScorer, defineExtension, host, referenceActivity } from "@ham2k/extension-sdk"
 import { distanceOnEarth } from "@ham2k/lib-geo-tools"
 import type {
   ActivitySuggestion,
@@ -10,7 +10,9 @@ import type {
   PanelDescriptor,
   PanelHook,
   PanelRenderArgs,
+  PostSelfSpotRequest,
   Ref,
+  SpotEligibility,
 } from "@ham2k/extension-sdk"
 
 import manifest from "../manifest.json" with { type: "json" }
@@ -130,6 +132,20 @@ function endorsementColor(endorsements: number | undefined): string | undefined 
   return "#D32F2F"
 }
 
+function dmeRefsIn(operation: Record<string, JSONValue>): Ref[] {
+  return Array.isArray(operation.refs)
+    ? (operation.refs as Ref[]).filter((ref) => ref?.type === ACTIVATION_TYPE && typeof ref.ref === "string" && REFERENCE_REGEX.test(ref.ref))
+    : []
+}
+
+function dmeSpotComment(operation: Record<string, JSONValue>): string {
+  const refs = dmeRefsIn(operation)
+  const codes = refs.map((ref) => String(ref.ref).toUpperCase())
+  const firstName = refs[0]?.name ?? referenceByCode.get(codes[0])?.name
+  const suffix = firstName ? ` ${firstName}` : ""
+  return `DME ${codes.join("/")}${suffix}`.slice(0, 60)
+}
+
 const localRefHandler = {
   ...refHandler,
   async decorateRef({ ref }: { ref: Ref }, ctx: HookContext) {
@@ -205,6 +221,36 @@ const localActivityHook = {
   },
 }
 
+const dmeSpotsHook = {
+  sourceName: "DME",
+
+  async fetchSpots(): Promise<never[]> {
+    // DME announcements are published by activators through GDURE. The
+    // extension only posts self-spots here; it does not invent a separate
+    // DME feed or scrape the public announcements page.
+    return []
+  },
+
+  async isSelfSpotEnabled({ operation }: { operation: Record<string, JSONValue> }, _ctx: HookContext): Promise<SpotEligibility> {
+    const call = String(operation.stationCall ?? "").trim()
+    return dmeRefsIn(operation).length > 0 && call ? { enabled: true, icon: manifest.icon } : { enabled: false }
+  },
+
+  async postSelfSpot(args: PostSelfSpotRequest): Promise<{ ok: boolean; message?: string }> {
+    const call = String(args.operation.stationCall ?? "").trim()
+    const refs = dmeRefsIn(args.operation)
+    if (!call || refs.length === 0) return { ok: false, message: "No hay una actividad DME activa para anunciar." }
+    if (!Number.isFinite(args.freq) || args.freq <= 0) return { ok: false, message: "No hay una frecuencia válida para anunciar." }
+
+    try {
+      const reply = await host.clusterPostSpot({ freq: args.freq, call, comment: dmeSpotComment(args.operation) })
+      return reply.ok ? { ok: true, message: `Actividad DME anunciada: ${dmeSpotComment(args.operation)}` } : { ok: false, message: reply.message ?? reply.error ?? "El DX Cluster rechazó el anuncio." }
+    } catch (error) {
+      return { ok: false, message: `No se pudo anunciar la actividad DME: ${String(error)}` }
+    }
+  },
+}
+
 const DmePanel: PanelHook = {
   async getPanels(_args: Record<string, never>, _ctx: HookContext): Promise<PanelDescriptor[]> {
     return [
@@ -263,6 +309,7 @@ defineExtension({
   onActivation({ registerHook }) {
     registerHook(`ref:${ACTIVATION_TYPE}`, { hook: localRefHandler, key: manifest.key })
     registerHook("activity", { hook: localActivityHook, key: manifest.key })
+    registerHook("spots", { hook: dmeSpotsHook, key: manifest.key })
     registerHook("adifFields", { hook: adifFieldsHook, key: manifest.key })
     registerHook("adifImport", { hook: adifImportHook, key: manifest.key })
     registerHook("dataFile", { hook: endorsementsDataFile, key: endorsementsDataFile.key })

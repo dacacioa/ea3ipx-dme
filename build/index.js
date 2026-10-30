@@ -2743,14 +2743,15 @@
     key: "ea3ipx-dme",
     name: "DME: Diploma de Municipios Espa\xF1oles",
     shortName: "DME",
-    version: "0.1.1",
+    version: "0.1.2",
     description: "Activa municipios espa\xF1oles para el Diploma DME de URE.",
     category: "activity",
     icon: "city",
     accentColor: "#2364AA",
-    api: 1,
-    keywords: ["DME", "URE", "municipios", "Espa\xF1a", "activaci\xF3n"],
-    hooks: ["activity", "adifFields", "adifImport", "dataFile", "export", "panel", "scoring", "ref:ea3ipxDmeActivation"],
+    api: 10,
+    keywords: ["DME", "URE", "municipios", "Espa\xF1a", "activaci\xF3n", "spotting"],
+    hooks: ["activity", "adifFields", "adifImport", "dataFile", "export", "panel", "scoring", "spots", "ref:ea3ipxDmeActivation"],
+    requiresClusterSpot: true,
     domains: ["diplomas.ure.es"],
     relevance: { continents: ["EU"] },
     sharedDependencies: {
@@ -2872,6 +2873,16 @@
     if (endorsements < 1e3) return "#8E24AA";
     return "#D32F2F";
   }
+  function dmeRefsIn(operation) {
+    return Array.isArray(operation.refs) ? operation.refs.filter((ref) => ref?.type === ACTIVATION_TYPE && typeof ref.ref === "string" && REFERENCE_REGEX.test(ref.ref)) : [];
+  }
+  function dmeSpotComment(operation) {
+    const refs = dmeRefsIn(operation);
+    const codes = refs.map((ref) => String(ref.ref).toUpperCase());
+    const firstName = refs[0]?.name ?? referenceByCode.get(codes[0])?.name;
+    const suffix = firstName ? ` ${firstName}` : "";
+    return `DME ${codes.join("/")}${suffix}`.slice(0, 60);
+  }
   var localRefHandler = {
     ...refHandler,
     async decorateRef({ ref }, ctx) {
@@ -2938,6 +2949,28 @@
       }));
     }
   };
+  var dmeSpotsHook = {
+    sourceName: "DME",
+    async fetchSpots() {
+      return [];
+    },
+    async isSelfSpotEnabled({ operation }, _ctx) {
+      const call = String(operation.stationCall ?? "").trim();
+      return dmeRefsIn(operation).length > 0 && call ? { enabled: true, icon: manifest_default.icon } : { enabled: false };
+    },
+    async postSelfSpot(args) {
+      const call = String(args.operation.stationCall ?? "").trim();
+      const refs = dmeRefsIn(args.operation);
+      if (!call || refs.length === 0) return { ok: false, message: "No hay una actividad DME activa para anunciar." };
+      if (!Number.isFinite(args.freq) || args.freq <= 0) return { ok: false, message: "No hay una frecuencia v\xE1lida para anunciar." };
+      try {
+        const reply = await host.clusterPostSpot({ freq: args.freq, call, comment: dmeSpotComment(args.operation) });
+        return reply.ok ? { ok: true, message: `Actividad DME anunciada: ${dmeSpotComment(args.operation)}` } : { ok: false, message: reply.message ?? reply.error ?? "El DX Cluster rechaz\xF3 el anuncio." };
+      } catch (error) {
+        return { ok: false, message: `No se pudo anunciar la actividad DME: ${String(error)}` };
+      }
+    }
+  };
   var DmePanel = {
     async getPanels(_args, _ctx) {
       return [
@@ -2990,6 +3023,7 @@
     onActivation({ registerHook }) {
       registerHook(`ref:${ACTIVATION_TYPE}`, { hook: localRefHandler, key: manifest_default.key });
       registerHook("activity", { hook: localActivityHook, key: manifest_default.key });
+      registerHook("spots", { hook: dmeSpotsHook, key: manifest_default.key });
       registerHook("adifFields", { hook: adifFieldsHook, key: manifest_default.key });
       registerHook("adifImport", { hook: adifImportHook, key: manifest_default.key });
       registerHook("dataFile", { hook: endorsementsDataFile, key: endorsementsDataFile.key });
