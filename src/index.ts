@@ -2,7 +2,6 @@ import { activityExportHook, activityScorer, contestScorer, defineExtension, hos
 import { distanceOnEarth } from "@ham2k/lib-geo-tools"
 import type {
   ActivitySuggestion,
-  DataFileDefinition,
   HookContext,
   JSONValue,
   LoggingControlDescriptor,
@@ -22,6 +21,8 @@ import references from "./dme-references.json" with { type: "json" }
 
 const ACTIVATION_TYPE = "ea3ipxDmeActivation"
 const ENDORSEMENTS_URL = "https://diplomas.ure.es/opciones/mapa-dme/?dme_ajax=1&prov=&status_only=1"
+const ENDORSEMENTS_FALLBACK_URL = "https://raw.githubusercontent.com/dacacioa/ea3ipx-dme/main/src/dme-endorsements.json"
+const CHROME_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 const REFERENCE_REGEX = DME_REFERENCE_REGEX
 
 const STRINGS: Record<string, string> = {
@@ -63,25 +64,42 @@ const { refHandler, activityHook, adifFieldsHook, adifImportHook } = referenceAc
 const referenceByCode = new Map(references.map((reference) => [reference.ref, reference]))
 const endorsementsByCode = new Map(endorsementSnapshot.map((entry) => [entry.ref, entry.endorsements]))
 
-const endorsementsDataFile: DataFileDefinition = {
-  key: `${manifest.key}-endorsements`,
-  name: (_args: Record<string, never>, _ctx: HookContext) => "Endosos DME",
-  description: (_args: Record<string, never>, _ctx: HookContext) => "Estado de endosos de los municipios DME publicado por URE",
-  url: ENDORSEMENTS_URL,
-  maxAgeInDays: 1,
-  fetchType: "json",
-  category: `${manifest.key}-endorsements`,
-  jsonOptions: { rootPath: "features" },
-  jsonToLookupEntry: (entry: Record<string, any>) => {
-    const props = entry?.properties ?? {}
-    const ref = String(props.ref ?? "")
+function readEndorsementRows(source: any, isSnapshot: boolean): Array<{ ref: string; endorsements: number }> {
+  const records = isSnapshot ? source : source?.features
+  if (!Array.isArray(records)) throw new Error("Invalid DME endorsements response")
+  const rows = records.flatMap((record: any) => {
+    const ref = String(isSnapshot ? record?.ref : record?.properties?.ref ?? "")
       .trim()
       .toUpperCase()
-    const endorsements = Number(props.suma)
-    if (!REFERENCE_REGEX.test(ref) || !Number.isFinite(endorsements)) return null
-    endorsementsByCode.set(ref, endorsements)
-    return { key: ref, name: String(props.nombre ?? ref), data: { ref, endorsements } }
-  },
+    const endorsements = Number(isSnapshot ? record?.endorsements : record?.properties?.suma)
+    return REFERENCE_REGEX.test(ref) && Number.isFinite(endorsements) ? [{ ref, endorsements }] : []
+  })
+  if (!rows.length) throw new Error("DME endorsements response contained no valid rows")
+  return rows
+}
+
+function applyEndorsementRows(rows: Array<{ ref: string; endorsements: number }>): void {
+  endorsementsByCode.clear()
+  for (const row of rows) endorsementsByCode.set(row.ref, row.endorsements)
+}
+
+async function refreshEndorsements(): Promise<void> {
+  try {
+    const response = await host.fetch(ENDORSEMENTS_URL, { headers: { "User-Agent": CHROME_USER_AGENT } })
+    if (response.status !== 200) throw new Error(`URE returned ${response.status}`)
+    applyEndorsementRows(readEndorsementRows(JSON.parse(response.body), false))
+    return
+  } catch {
+    // URE may reject HaLo's request or the browser may block its response via CORS.
+  }
+
+  try {
+    const response = await host.fetch(ENDORSEMENTS_FALLBACK_URL)
+    if (response.status !== 200) throw new Error(`GitHub returned ${response.status}`)
+    applyEndorsementRows(readEndorsementRows(JSON.parse(response.body), true))
+  } catch {
+    // Keep the snapshot embedded in the extension bundle when both requests fail.
+  }
 }
 
 function decorateLocalRef(ref: Ref, ctx: HookContext): Ref {
@@ -312,7 +330,7 @@ defineExtension({
     registerHook("spots", { hook: dmeSpotsHook, key: manifest.key })
     registerHook("adifFields", { hook: adifFieldsHook, key: manifest.key })
     registerHook("adifImport", { hook: adifImportHook, key: manifest.key })
-    registerHook("dataFile", { hook: endorsementsDataFile, key: endorsementsDataFile.key })
+    void refreshEndorsements()
     registerHook("export", { hook: exportHook, key: manifest.key })
     registerHook("panel", { hook: DmePanel, key: manifest.key })
     registerHook("scoring", {
