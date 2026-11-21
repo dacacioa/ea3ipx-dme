@@ -2,7 +2,7 @@
 
 Ham2K HaLo extension for activating Spanish municipalities in URE's DME award.
 
-The previously published version is `0.1.2`. Version `0.1.3` adds an endorsement download fallback: it tries URE first, then the snapshot hosted on GitHub.
+Version `0.1.4` adds an endorsement download fallback: it tries URE first, then the snapshot hosted on GitHub.
 
 ## Contents
 
