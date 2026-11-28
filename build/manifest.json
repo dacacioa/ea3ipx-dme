@@ -2,12 +2,12 @@
   "key": "ea3ipx-dme",
   "name": "DME: Diploma de Municipios Españoles",
   "shortName": "DME",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Activa municipios españoles para el Diploma DME de URE.",
   "category": "activity",
   "icon": "city",
   "accentColor": "#2364AA",
-  "api": 10,
+  "api": 11,
   "keywords": [
     "DME",
     "URE",
@@ -20,6 +20,7 @@
     "activity",
     "adifFields",
     "adifImport",
+    "dataFile",
     "export",
     "panel",
     "scoring",
@@ -28,10 +29,8 @@
   ],
   "requiresClusterSpot": true,
   "domains": [
-    "diplomas.ure.es",
-    "raw.githubusercontent.com"
+    "services.ham2k.net"
   ],
-  "allowUserAgentOverride": true,
   "relevance": {
     "continents": [
       "EU"

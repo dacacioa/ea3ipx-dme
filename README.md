@@ -2,11 +2,11 @@
 
 Ham2K HaLo extension for activating Spanish municipalities in URE's DME award.
 
-Version `0.1.4` adds an endorsement download fallback: it tries URE first, then the snapshot hosted on GitHub.
+Version `0.1.5` registers URE's endorsement counts as a HaLo data file. HaLo/PoLo downloads and refreshes the data through the `services.ham2k.net` proxy, including on web builds.
 
 ## Contents
 
-- `src/`: source code and official municipality and endorsement snapshots.
+- `src/`: source code and official municipality and initial endorsement snapshots.
 - `manifest.json`: extension metadata.
 - `dme.h2kext`: installable package for the published version.
 - `build/`: compiled bundle.
@@ -14,16 +14,17 @@ Version `0.1.4` adds an endorsement download fallback: it tries URE first, then 
 
 ## Development
 
-On startup, the extension first tries to download endorsement counts directly from URE using a Chrome User-Agent. If URE rejects the request or HaLo Web cannot read the response because of CORS, it downloads the snapshot published on GitHub. If both downloads fail, it keeps the snapshot embedded in the extension bundle. To refresh that snapshot, run `node scripts/build-endorsements.mjs` and publish the resulting change to GitHub.
+URE's endorsement response is registered as a `raw` data file. HaLo/PoLo schedules the download, stores a local copy, and refreshes it once a day. The source URL uses the URE route configured on `services.ham2k.net`, which also lets HaLo Web read it through the proxy. The extension processes the cached response when it loads and starts with the bundled snapshot until fresh data is available. There is no runtime download from GitHub and the extension does not set a custom User-Agent.
 
 The current build runs inside the HaLo repository, which provides the SDK and extension tools. Copy this directory to `extensions/samples/ea3ipx-dme` in a HaLo clone, then run:
 
 ```text
 node scripts/build-references.mjs
-node scripts/build-endorsements.mjs
 node build.mjs
 npx -p @ham2k/extension-tools h2kext-pack build -o dme.h2kext
 ```
+
+`node scripts/build-endorsements.mjs` can optionally refresh the bundled initial snapshot; it is no longer part of the normal build or runtime update path.
 
 Municipal boundaries are not included in this version. The extension retains the published features: GPS search, endorsement counts, DME validation, hunting, ADIF export, and DX Cluster spotting.
 

@@ -2,6 +2,7 @@ import { activityExportHook, activityScorer, contestScorer, defineExtension, hos
 import { distanceOnEarth } from "@ham2k/lib-geo-tools"
 import type {
   ActivitySuggestion,
+  DataFileDefinition,
   HookContext,
   JSONValue,
   LoggingControlDescriptor,
@@ -16,13 +17,14 @@ import type {
 
 import manifest from "../manifest.json" with { type: "json" }
 import endorsementSnapshot from "./dme-endorsements.json" with { type: "json" }
+import { parseDmeEndorsements } from "./dmeEndorsements.ts"
 import { activityHasMinimumDuration, DME_MIN_ACTIVITY_MILLIS, DME_REFERENCE_REGEX } from "./dmeRules.ts"
 import references from "./dme-references.json" with { type: "json" }
 
 const ACTIVATION_TYPE = "ea3ipxDmeActivation"
-const ENDORSEMENTS_URL = "https://diplomas.ure.es/opciones/mapa-dme/?dme_ajax=1&prov=&status_only=1"
-const ENDORSEMENTS_FALLBACK_URL = "https://raw.githubusercontent.com/dacacioa/ea3ipx-dme/main/src/dme-endorsements.json"
-const CHROME_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+// The proxy route is managed by services.ham2k.net, so Polo can fetch URE's
+// response on native platforms and through the same origin in web builds.
+const ENDORSEMENTS_URL = "https://services.ham2k.net/diplomas.ure.es/opciones/mapa-dme/?dme_ajax=1&prov=&status_only=1"
 const REFERENCE_REGEX = DME_REFERENCE_REGEX
 
 const STRINGS: Record<string, string> = {
@@ -59,47 +61,29 @@ const { refHandler, activityHook, adifFieldsHook, adifImportHook } = referenceAc
   allowsMultiple: SCORING.allowsMultipleReferences,
 })
 
-// The official URE snapshot is embedded in the bundle. This avoids the 110 MB
-// GeoJSON download at runtime; scripts/build-references.mjs refreshes it.
+// Municipality references stay in the compact bundled snapshot; URE's
+// endorsement counts are a Polo-managed data file, refreshed and cached by
+// HaLo (including through services.ham2k.net on web).
 const referenceByCode = new Map(references.map((reference) => [reference.ref, reference]))
-const endorsementsByCode = new Map(endorsementSnapshot.map((entry) => [entry.ref, entry.endorsements]))
-
-function readEndorsementRows(source: any, isSnapshot: boolean): Array<{ ref: string; endorsements: number }> {
-  const records = isSnapshot ? source : source?.features
-  if (!Array.isArray(records)) throw new Error("Invalid DME endorsements response")
-  const rows = records.flatMap((record: any) => {
-    const ref = String(isSnapshot ? record?.ref : record?.properties?.ref ?? "")
-      .trim()
-      .toUpperCase()
-    const endorsements = Number(isSnapshot ? record?.endorsements : record?.properties?.suma)
-    return REFERENCE_REGEX.test(ref) && Number.isFinite(endorsements) ? [{ ref, endorsements }] : []
-  })
-  if (!rows.length) throw new Error("DME endorsements response contained no valid rows")
-  return rows
-}
+const endorsementsByCode = new Map<string, number>(endorsementSnapshot.map((entry) => [entry.ref, entry.endorsements]))
 
 function applyEndorsementRows(rows: Array<{ ref: string; endorsements: number }>): void {
   endorsementsByCode.clear()
   for (const row of rows) endorsementsByCode.set(row.ref, row.endorsements)
 }
 
-async function refreshEndorsements(): Promise<void> {
-  try {
-    const response = await host.fetch(ENDORSEMENTS_URL, { headers: { "User-Agent": CHROME_USER_AGENT } })
-    if (response.status !== 200) throw new Error(`URE returned ${response.status}`)
-    applyEndorsementRows(readEndorsementRows(JSON.parse(response.body), false))
-    return
-  } catch {
-    // URE may reject HaLo's request or the browser may block its response via CORS.
-  }
-
-  try {
-    const response = await host.fetch(ENDORSEMENTS_FALLBACK_URL)
-    if (response.status !== 200) throw new Error(`GitHub returned ${response.status}`)
-    applyEndorsementRows(readEndorsementRows(JSON.parse(response.body), true))
-  } catch {
-    // Keep the snapshot embedded in the extension bundle when both requests fail.
-  }
+const endorsementsDataFile: DataFileDefinition = {
+  key: `${manifest.key}-endorsements`,
+  name: "Endosos DME",
+  description: "Recuento oficial de endosos por municipio, actualizado por HaLo",
+  url: ENDORSEMENTS_URL,
+  maxAgeInDays: 1,
+  fetchType: "raw",
+  rawToJSONData: async ({ body }) => parseDmeEndorsements(JSON.parse(body)),
+  onLoadRawData: (data) => {
+    if (Array.isArray(data)) applyEndorsementRows(data)
+  },
+  onRemoveRawData: async () => applyEndorsementRows(endorsementSnapshot),
 }
 
 function decorateLocalRef(ref: Ref, ctx: HookContext): Ref {
@@ -330,7 +314,7 @@ defineExtension({
     registerHook("spots", { hook: dmeSpotsHook, key: manifest.key })
     registerHook("adifFields", { hook: adifFieldsHook, key: manifest.key })
     registerHook("adifImport", { hook: adifImportHook, key: manifest.key })
-    void refreshEndorsements()
+    registerHook("dataFile", { hook: endorsementsDataFile, key: endorsementsDataFile.key })
     registerHook("export", { hook: exportHook, key: manifest.key })
     registerHook("panel", { hook: DmePanel, key: manifest.key })
     registerHook("scoring", {
