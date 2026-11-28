@@ -3200,7 +3200,7 @@
     key: "ea3ipx-dme",
     name: "DME: Diploma de Municipios Espa\xF1oles",
     shortName: "DME",
-    version: "0.1.5",
+    version: "0.2.0",
     description: "Activa municipios espa\xF1oles para el Diploma DME de URE.",
     category: "activity",
     icon: "city",
