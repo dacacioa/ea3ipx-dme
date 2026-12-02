@@ -2,7 +2,7 @@
 
 Ham2K HaLo extension for activating Spanish municipalities in URE's DME award.
 
-Version `0.2.0` registers URE's endorsement counts as a HaLo data file. HaLo/PoLo downloads and refreshes the data through the `services.ham2k.net` proxy, including on web builds.
+Version `1.0.0` registers URE's endorsement counts as a HaLo data file. HaLo/PoLo downloads and refreshes the data through the `services.ham2k.net` proxy, including on web builds.
 
 ## Contents
 

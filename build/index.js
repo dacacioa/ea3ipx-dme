@@ -158,6 +158,7 @@
         "dataFile",
         "export",
         "form",
+        "import",
         "integration",
         "keyerSets",
         "lookup",
@@ -2416,6 +2417,32 @@
     }
   });
 
+  // ../../sdk/src/certificate.ts
+  function readAccountCertificate(credentials, key) {
+    const stored = credentials?.[key];
+    if (!stored) return null;
+    const raw = JSON.parse(stored);
+    if (typeof raw?.der !== "string" || typeof raw.serial !== "string" || typeof raw.notBefore !== "number" || typeof raw.notAfter !== "number" || !Array.isArray(raw.subject) || !Array.isArray(raw.issuer) || !Array.isArray(raw.extensions)) {
+      throw new Error(`The account's "${key}" field does not hold a certificate`);
+    }
+    return {
+      der: base64ToBytes(raw.der),
+      serial: raw.serial,
+      notBefore: raw.notBefore,
+      notAfter: raw.notAfter,
+      subject: raw.subject.map(({ oid, value }) => ({ oid, value })),
+      issuer: raw.issuer.map(({ oid, value }) => ({ oid, value })),
+      extensions: raw.extensions.map(({ oid, critical, value }) => ({ oid, critical, value: base64ToBytes(value) }))
+    };
+  }
+  var init_certificate = __esm({
+    "../../sdk/src/certificate.ts"() {
+      "use strict";
+      init_timers();
+      init_base64();
+    }
+  });
+
   // ../../sdk/src/index.ts
   var src_exports = {};
   __export(src_exports, {
@@ -2467,6 +2494,7 @@
     operationForQso: () => operationForQso,
     prepareExportOption: () => prepareExportOption,
     qsoValues: () => qsoValues,
+    readAccountCertificate: () => readAccountCertificate,
     referenceActivity: () => referenceActivity,
     regionAndCountryForDxccCode: () => regionAndCountryForDxccCode,
     renderTemplate: () => renderTemplate,
@@ -2610,7 +2638,39 @@
     });
     return socket;
   }
-  var API_VERSION, currentExtensionKey, privilegedHostCalls, boundShowForms, MAX_RANDOM_BYTES, MAX_FETCH_BODY_BYTES, MAX_FRAME_SIZE, hooks, host;
+  function openProtocolListener(call, protocol, options) {
+    const failed = (what) => (e) => kernel().log(`protocols: ${what} on ${protocol} ${options.port} failed: ${e instanceof Error ? e.message : String(e)}`);
+    let closed = false;
+    const listener = {
+      protocol,
+      port: options.port,
+      ...options.group !== void 0 ? { group: options.group } : {},
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      close() {
+        if (closed) return;
+        closed = true;
+        call("protocolClose", { socketId }).catch(failed("close"));
+      }
+    };
+    if (typeof kernel().registerSocket !== "function") throw new Error("host.protocols needs a newer version of HaLo");
+    const socketId = kernel().registerSocket((event) => {
+      switch (event.type) {
+        case "message":
+          if (closed) return;
+          return listener.onmessage?.(event.message, { address: String(event.sender ?? ""), port: Number(event.senderPort ?? 0) });
+        case "error":
+          return listener.onerror?.({ message: String(event.message ?? "") });
+        case "close":
+          closed = true;
+          return listener.onclose?.();
+      }
+    });
+    call("protocolListen", { socketId, protocol, port: options.port, ...options.group !== void 0 ? { group: options.group } : {} }).catch(failed("listen"));
+    return listener;
+  }
+  var API_VERSION, currentExtensionKey, privilegedHostCalls, boundShowForms, MAX_SIGN_BYTES, MAX_RANDOM_BYTES, MAX_FETCH_BODY_BYTES, MAX_FRAME_SIZE, hooks, host;
   var init_src = __esm({
     "../../sdk/src/index.ts"() {
       "use strict";
@@ -2638,10 +2698,12 @@
       init_templates();
       init_templateContext();
       init_testOperation();
-      API_VERSION = 31;
+      init_certificate();
+      API_VERSION = 32;
       currentExtensionKey = "unknown";
       privilegedHostCalls = {};
       boundShowForms = {};
+      MAX_SIGN_BYTES = 64 * 1024;
       MAX_RANDOM_BYTES = 4096;
       MAX_FETCH_BODY_BYTES = 16 * 1024 * 1024;
       MAX_FRAME_SIZE = 1024 * 1024;
@@ -2680,9 +2742,12 @@
         async listRadios() {
           return await hostCallFn()("listRadios", {});
         },
-        /** `id` is a radio's id, or `"A"` / `"B"` for a logging set's radio; omitted, the logging radio. */
-        async readRadio(id) {
-          return await hostCallFn()("readRadio", { ...id ? { id } : {} });
+        /**
+         * `id` is a radio's id, or `"A"` / `"B"` for a logging set's radio; omitted, the logging radio.
+         * `scope` (API 31), an SDR's id: the radio as drawn through that SDR, its `spectrum` the SDR's.
+         */
+        async readRadio(id, options) {
+          return await hostCallFn()("readRadio", { ...id ? { id } : {}, ...options?.scope ? { scope: options.scope } : {} });
         },
         async setRadioConnection(args) {
           return await hostCallFn()("setRadioConnection", { ...args });
@@ -2715,7 +2780,7 @@
         async stopRadioTransmit(args) {
           return await hostCallFn()("stopRadioTransmit", { ...args });
         },
-        /** The station's antenna switches and rotators. `requiresRadioRead`; extension API 23. */
+        /** The station's antenna switches and rotators, and from extension API 32 its amplifiers. `requiresRadioRead`; extension API 23. */
         async listEquipment() {
           return await hostCallFn()("listEquipment", {});
         },
@@ -2731,7 +2796,14 @@
         async stopRotator(args) {
           return await hostCallFn()("stopRotator", { ...args });
         },
-        /** Connects or disconnects an antenna switch or a rotator, as the station's own plug does. `requiresRadioWrite`; extension API 23. */
+        /**
+         * Presses one of an amplifier's front-panel keys (`key`), or switches it on or off (`power`); exactly one
+         * of the two. `requiresRadioWrite`; extension API 32.
+         */
+        async setAmplifier(args) {
+          return await hostCallFn()("setAmplifier", { ...args });
+        },
+        /** Connects or disconnects an antenna switch, a rotator or an amplifier (extension API 32), as the station's own plug does. `requiresRadioWrite`; extension API 23. */
         async setEquipmentConnection(args) {
           return await hostCallFn()("setEquipmentConnection", { ...args });
         },
@@ -2758,10 +2830,14 @@
         /**
          * Connects if need be and delivers every new line to this extension's `cluster` hook until
          * `clusterUnsubscribe` — only those `match` finds something in, where given (extension API 21).
-         * Subscribing again changes only which lines. Needs `requiresClusterRead` and extension API 10.
+         * `filter` asks the node to send at least those spots, and fewer of the rest (extension API 32).
+         * Subscribing again replaces `match` and `filter`, leaving out either one dropping it. Needs `requiresClusterRead` and extension API 10.
          */
         async clusterSubscribe(args = {}) {
-          return await hostCallFn()("clusterSubscribe", args.match ? { match: clusterMatchParams(args.match) } : {});
+          return await hostCallFn()("clusterSubscribe", {
+            ...args.match ? { match: clusterMatchParams(args.match) } : {},
+            ...args.filter ? { filter: args.filter } : {}
+          });
         },
         async clusterUnsubscribe() {
           return await hostCallFn()("clusterUnsubscribe", {});
@@ -2852,6 +2928,51 @@
         /// `ExtensionWebSocket`. Returns at once, connecting, as a browser's does.
         webSocket(url, options) {
           return openWebSocket(hostCallFn(), url, options);
+        },
+        /// The network protocols the app speaks: listen for one's messages on a
+        /// port, or transmit one to the local network, as the manifest's
+        /// `protocols` grants. Extension API 31.
+        protocols: {
+          /// Returns at once, listening; see `ProtocolListener`.
+          listen(protocol, options) {
+            return openProtocolListener(hostCallFn(), protocol, options);
+          },
+          /// Resolves once the datagram is sent; rejects for a message the
+          /// protocol cannot say, or an address off the local network.
+          async transmit(protocol, message, to) {
+            await hostCallFn()("protocolTransmit", { protocol, message, address: to.address, port: to.port });
+          }
+        },
+        /// The contacts a listener integration hears, for the app's captured
+        /// QSOs, under the manifest's `requiresCapture`; `integrationKey` is one
+        /// of your listener integrations, switched on. Extension API 32.
+        captures: {
+          /// Resolves once the app has taken the contact: one under a key already
+          /// captured, by any listener, is that capture. Rejects for one with no
+          /// `their.call` or no `startAtMillis`.
+          async add(integrationKey, qso, options) {
+            await hostCallFn()("captureAdd", { integrationKey, qso, ...options });
+          },
+          /// The program changed the contact you added under `dedupeKey`, or the
+          /// app did when it listened for a protocol you listen to itself: one still waiting
+          /// becomes `qso`, and one in a log takes the fields the program changed,
+          /// keeping what the operator added since. Resolves false when there is
+          /// none under that key.
+          async replace(integrationKey, dedupeKey, qso) {
+            return await hostCallFn()("captureReplace", { integrationKey, dedupeKey, qso }) === true;
+          },
+          /// The program deleted the contact you added under `dedupeKey`, or the
+          /// app did when it listened for a protocol you listen to itself: one still waiting
+          /// is dropped, and one in a log is deleted there. Resolves false when
+          /// there is none under that key.
+          async delete(integrationKey, dedupeKey) {
+            return await hostCallFn()("captureDelete", { integrationKey, dedupeKey }) === true;
+          },
+          /// Whether you hear the program, for the integration's row in the Listen
+          /// for Other Apps dialog.
+          async status(integrationKey, status) {
+            await hostCallFn()("captureStatus", { integrationKey, ...status });
+          }
         },
         async kvGet(key) {
           return await hostCallFn()("kvGet", { ns: currentExtensionKey, key });
@@ -2985,6 +3106,20 @@
           const bytes = typeof answer === "string" ? base64ToBytes(answer) : null;
           if (bytes?.length !== length) throw new Error(`randomBytes asked for ${length} bytes and the host answered ${bytes?.length ?? "none"}`);
           return bytes;
+        },
+        /// [data] signed with the private key of this extension's own account
+        /// field [field], a `certificate` field: RSASSA-PKCS1-v1_5 over [hash].
+        /// The key never leaves the host. Rejects when the field holds no
+        /// certificate, and for more than 64 KiB of data. Extension API 32.
+        async sign(field, data, hash) {
+          if (typeof field !== "string" || !field) throw new TypeError("sign names a certificate field");
+          if (!(data instanceof Uint8Array) || data.length > MAX_SIGN_BYTES) {
+            throw new RangeError(`sign takes a Uint8Array of at most ${MAX_SIGN_BYTES} bytes`);
+          }
+          if (hash !== "SHA-1" && hash !== "SHA-256") throw new RangeError("sign hashes with SHA-1 or SHA-256");
+          const answer = await hostCallFn()("sign", { field, data: bytesToBase64(data), hash });
+          if (typeof answer !== "string") throw new Error("sign: the host answered no signature");
+          return base64ToBytes(answer);
         },
         async dbLookupSelectOne(category, key) {
           return await hostCallFn()("dbLookupSelectOne", { category, key });
@@ -3200,7 +3335,7 @@
     key: "ea3ipx-dme",
     name: "DME: Diploma de Municipios Espa\xF1oles",
     shortName: "DME",
-    version: "0.2.0",
+    version: "1.0.0",
     description: "Activa municipios espa\xF1oles para el Diploma DME de URE.",
     category: "activity",
     icon: "city",
